@@ -25,7 +25,7 @@ const BULLET = /^\s*([•◦▪■●○◆◇►▶➢➤✓✔☐☑□‣∙�
 // old TeX fonts give their own codes instead of letters
 const TEX = { 11: 'ff', 12: 'fi', 13: 'fl', 14: 'ffi', 15: 'ffl', 16: '“', 17: '”', 18: '„', 19: '«', 20: '»', 21: '–', 22: '—', 27: 'ff', 28: 'fi', 29: 'fl', 30: 'ffi', 31: 'ffl', 0x88: '•' };
 const LIGA = { 'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl', 'ﬅ': 'st', 'ﬆ': 'st' };
-const clean = t => t.replace(/[\x0b-\x16\x1b-\x1f\x88]/g, c => TEX[c.charCodeAt(0)] || c).replace(/[ﬀ-ﬆ]/g, c => LIGA[c]).replace(/[\uF0B7\uF0A7\uF076\uF0D8]/g, '•').replace(/[\u200B\uFEFF]/g, '').normalize('NFC');
+const clean = t => t.replace(/[\x0b-\x16\x1b-\x1f\x88]/g, c => TEX[c.charCodeAt(0)] || c).replace(/[ﬀ-ﬆ]/g, c => LIGA[c]).replace(/[\uF0B7\uF0A7\uF076\uF0D8]/g, '•').replace(/[\u200B\uFEFF]/g, '').replace(/(\d)、\s*/g, '$1. ').normalize('NFC');
 
 // ---------- step 1: text pieces and graphics of a page ----------
 async function readPage(page) {
@@ -40,13 +40,16 @@ async function readPage(page) {
   })();
 
   // pieces: runs of text on one line without a wide gap
-  let segs = [], cur = null, bad = 0, all = 0, turned = 0;
+  let segs = [], cur = null, bad = 0, all = 0; const side = [];
   for (const it of tc.items) {
     if (!it.str) continue;
     it.str = clean(it.str);
     const m = mul(vp.transform, it.transform), size = Math.hypot(m[2], m[3]);
     if (size < 1) continue;
-    if (Math.abs(m[1]) > Math.abs(m[0]) * .2) { turned += it.str.length; continue; }  // turned text belongs to a drawing
+    if (Math.abs(m[1]) > Math.abs(m[0]) * .2) {
+      if (it.str.trim()) { const k = Math.hypot(m[0], m[1]) || 1, ux = m[0] / k, uy = m[1] / k, L = it.width, x = m[4], y = m[5], X = [x, x + ux * L, x + uy * size, x + ux * L + uy * size], Y = [y, y + uy * L, y - ux * size, y + uy * L - ux * size]; side.push({ x0: Math.min(...X), y0: Math.min(...Y), x1: Math.max(...X), y1: Math.max(...Y), size, n: it.str.length, text: it.str, side: true }); }
+      continue;
+    }  // turned text belongs to a drawing
     const x = m[4], y = m[5], w = it.width, blank = !it.str.trim();
     for (const c of it.str) { all++; const k = c.codePointAt(0); if (k === 0xFFFD || (k >= 0xE000 && k < 0xF900) || k < 32) bad++; }
     if (blank) { if (cur && Math.abs(y - cur.y) < size * .5) cur.space = true; continue; }
@@ -128,7 +131,7 @@ async function readPage(page) {
     const y = (b.y0 + b.y1) / 2, s = segs.filter(s => s.x0 > b.x1 && s.x0 - b.x1 < s.size * 2 && y > s.y0 && y < s.y1 && W(b) < s.size * .7).sort((p, q) => p.x0 - q.x0)[0];
     if (s && !BULLET.test(s.text) && !segs.some(q => q !== s && q.x1 <= b.x0 && b.x0 - q.x1 < 40 && y > q.y0 && y < q.y1)) { s.runs.unshift({ s: '• ' }); s.text = '• ' + s.text; b.used = true; }
   }
-  return { pw, ph, segs, imgs, hl, vl, paths: paths.filter(b => !b.used), garbled: all > 40 && bad / all > .25, turned };
+  return { pw, ph, segs, imgs, hl, vl, paths: paths.filter(b => !b.used), garbled: all > 40 && bad / all > .25, side };
 }
 
 // ---------- step 2: which areas of a page become pictures ----------
@@ -197,10 +200,10 @@ function figureAreas(pg, body, opt) {
   // labels around a drawing belong to it
   for (const r of out) if (r.kind === 'figure') for (let k = 0; k < 4; k++) {
     let grew = false;
-    for (const s of segs) {
+    for (const s of [...segs, ...pg.side]) {
       if (inside(s, r) && s.x0 >= r.x0 - 1 && s.x1 <= r.x1 + 1 && s.y0 >= r.y0 - 1 && s.y1 <= r.y1 + 1) continue;
       const near = s.x1 > r.x0 - 14 && s.x0 < r.x1 + 14 && s.y1 > r.y0 - 9 && s.y0 < r.y1 + 9;
-      if (!near || CAPTION.test(s.text) || s.n > 40 || W(s) > Math.max(60, W(r) * .5) || (r.photo && !inside(s, r))) continue;
+      if (!near || CAPTION.test(s.text) || s.n > 40 || W(s) > Math.max(60, W(r) * .5) || H(s) > H(r) * 1.1 || (r.photo && !inside(s, r))) continue;
       if (s.size > body * 1.3 || (s.size > body * .95 && !inside(s, r, 4) && s.n > 14)) continue;
       const g = join(r, s); Object.assign(r, { x0: g.x0, y0: g.y0, x1: g.x1, y1: g.y1 }); grew = true;
     }
@@ -459,7 +462,7 @@ export async function convert(doc, opt = {}, say = () => {}) {
     const p = await doc.getPage(n + 1), g = pages[n], S = Math.min(3.2, Math.sqrt(14e6 / (g.pw * g.ph)));
     cv.width = Math.ceil(g.pw * S); cv.height = Math.ceil(g.ph * S); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
     await p.render({ canvas: null, canvasContext: cx, viewport: p.getViewport({ scale: S }), intent: 'print', background: '#fff' }).promise; p.cleanup();
-    for (const b of list) { b.pics = await crop(cv, cx, b, S); figs += b.pics.length; }
+    for (const b of list) { b.pics = await crop(cv, cx, b, S, g.segs); figs += b.pics.length; }
   }
   blocks = blocks.filter(b => b.t !== 'img' || b.pics.length);
   const info = (await doc.getMetadata().catch(() => ({}))).info || {};
@@ -467,9 +470,13 @@ export async function convert(doc, opt = {}, say = () => {}) {
 }
 
 // Cuts an area out of the drawn page, without empty margins; tall tables and scans in several parts so that they stay readable.
-async function crop(cv, cx, b, S) {
-  const m = b.kind === 'scan' ? 0 : 3, X0 = Math.max(0, Math.floor((b.box.x0 - m) * S)), Y0 = Math.max(0, Math.floor((b.box.y0 - m) * S));
-  const w = Math.min(cv.width, Math.ceil((b.box.x1 + m) * S)) - X0, h = Math.min(cv.height, Math.ceil((b.box.y1 + m) * S)) - Y0;
+async function crop(cv, cx, b, S, segs) {
+  const m = b.kind === 'scan' ? 0 : 3; let top = b.box.y0 - m, bot = b.box.y1 + m;
+  if (m) for (const s of segs) if (s.x1 > b.box.x0 && s.x0 < b.box.x1 && !inside(s, b.box)) {  // keep the lines next to it out
+    if (s.y1 < b.box.y0 + s.size && s.y1 > top) top = Math.min(b.box.y0 - .6, s.y1); if (s.y0 > b.box.y1 - s.size && s.y0 < bot) bot = Math.max(b.box.y1 + .6, s.y0);
+  }
+  const X0 = Math.max(0, Math.floor((b.box.x0 - m) * S)), Y0 = Math.max(0, Math.floor(top * S));
+  const w = Math.min(cv.width, Math.ceil((b.box.x1 + m) * S)) - X0, h = Math.min(cv.height, Math.ceil(bot * S)) - Y0;
   if (w < 8 || h < 8) return [];
   const d = cx.getImageData(X0, Y0, w, h).data, row = new Uint32Array(h), col = new Uint32Array(w); let photo = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, v = d[i] + d[i + 1] + d[i + 2]; if (v < 690) { row[y]++; col[x]++; } if (v > 120 && v < 600) photo++; }
